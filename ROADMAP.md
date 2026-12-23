@@ -1,6 +1,6 @@
 # ROADMAP: Stellar account fixtures
 
-Last updated: 2026-12-22T17:05Z (merge main for PR #302)
+Last updated: 2026-12-23T01:30Z (restored orphan-root test)
 
 
 A corpus of public Stellar account reads, their provenance, and the validator that keeps
