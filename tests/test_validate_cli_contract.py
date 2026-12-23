@@ -113,7 +113,12 @@ class ValidateCliContractTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
-        self.assertTrue(result.stdout.startswith(f"{WHERE}: "), result.stdout)
+        lines = result.stdout.splitlines()
+        self.assertTrue(
+            lines[0].startswith(f"validate: report for {self.root.resolve()} "),
+            result.stdout,
+        )
+        self.assertTrue(lines[1].startswith(f"{WHERE}: "), result.stdout)
         self.assertIn(SUCCESS_LINE, result.stdout)
         self.assert_no_traceback(result)
 
@@ -136,7 +141,12 @@ class ValidateCliContractTest(unittest.TestCase):
         result = run("--root", str(self.root), "--report")
 
         self.assertEqual(result.returncode, 1)
-        self.assertTrue(result.stdout.startswith(f"{WHERE}: "), result.stdout)
+        lines = result.stdout.splitlines()
+        self.assertTrue(
+            lines[0].startswith(f"validate: report for {self.root.resolve()} "),
+            result.stdout,
+        )
+        self.assertTrue(lines[1].startswith(f"{WHERE}: "), result.stdout)
         self.assertNotIn("unexpected file", result.stdout)
         self.assertNotIn("problem(s)", result.stdout)
         self.assertIn("unexpected file", result.stderr)

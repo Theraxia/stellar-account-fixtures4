@@ -25,25 +25,42 @@ verbatim, each with the provenance that lets you check the claim.
 
 ```
 fixtures/
+  README.md
   asset-heavy-exchange/     account.json  fixture.toml
   coordinator-data-entry/   account.json  fixture.toml
   default-plain/            account.json  fixture.toml
   domain-and-inflation/     account.json  fixture.toml
   issuer-auth-required/     account.json  fixture.toml
+  liquidity-pool-share/     account.json  fixture.toml
   multisig-custody/         account.json  fixture.toml
+  null-home-domain/         account.json  fixture.toml
   sponsored-trustlines/     account.json  fixture.toml
+  ten-balances-boundary/    account.json  fixture.toml
   testnet-multisig/         account.json  fixture.toml
   testnet-plain/            account.json  fixture.toml
+  testnet-sponsored/        account.json  fixture.toml
   unnormalized-home-domain/ account.json  fixture.toml
   whitespace-home-domain/   account.json  fixture.toml
 corpus/
+  README.md
+  account-links.md
+  balance-types.md
+  balances.md
   capture-log.md
+  choosing-a-fixture.md
   data-entries.md
+  field-coverage.md
+  home-domains.md
+  label-reachability.md
   ledger-ages.md
+  network-conformance.md
   provenance.md
+  recapture-example.md
   root-diff.md
   root-public.json
+  root-public.toml
   root-testnet.json
+  root-testnet.toml
   shape-matrix.md
   signers.md
   thresholds.md
@@ -57,6 +74,9 @@ UTC capture time, `last_modified_ledger`, the Horizon version that served it, an
 SHA-256 of the bytes next to it. `validate.py` recomputes all of that and fails if a
 sidecar no longer describes its capture, or if a `shape` label is not visible in the
 bytes.
+
+See [Why this corpus carries no expectations or rule ids](docs/consumers/no-expectations.md)
+for the separation between objective chain data and security evaluation.
 
 ```
 $ python3 validate.py --report
@@ -92,7 +112,7 @@ seed-shaped string (`S...`) is refused by both the capture tool and the validato
 | Indicator | Value | Source |
 |---|---|---|
 | Verified Captures | **15 accounts** (12 Mainnet, 3 Test) | `fixtures/` |
-| Test Suite | **458 passing** | `python -m unittest` |
+| Test Suite | **810 passing** | `python -m unittest` |
 | Integrity Assurance | **SHA-256 sidecars verified** | `validate.py` |
 | Safety Invariant | **Zero secret keys (`S...`)** | Validator enforced |
 <!-- METRICS:END -->
@@ -143,8 +163,16 @@ fixture = Path("stellar-account-fixtures/fixtures/multisig-custody/account.json"
 account = json.loads(fixture.read_text())
 ```
 
+To load every fixture directory in alphabetical order and parse both files together, run [examples/load_every_fixture.py](examples/load_every_fixture.py):
+
+```bash
+python3 examples/load_every_fixture.py
+```
+
 Consumers can pin fixtures by content instead of repository commit using `tools/manifest.py`.
-The tool prints one JSON line per fixture with its `id`, `account_id`, `network`, `ledger`, and `sha256`:
+The tool prints one JSON line per fixture with its `id`, `account_id`, `network`, `ledger`, and `sha256`,
+plus `kind` and `manifest_version`, the version of the record shape (currently `1`), so a consumer can
+refuse a record shape it does not know. There is no header line:
 
 ```bash
 python3 tools/manifest.py
@@ -167,9 +195,10 @@ python3 validate.py
 The tool refuses a `G`-shaped address whose checksum does not verify, refuses an endpoint
 whose `network_passphrase` is not the one that network should have, refuses a response
 that describes a different account, and refuses to write anything containing a
-seed-shaped string. `--root` selects the checkout to write into and defaults to the current
-directory. Existing fixtures are not overwritten without `--update`; add it only when
-intentionally replacing a capture:
+seed-shaped string. Each Horizon request uses a fixed 15-second timeout (`REQUEST_TIMEOUT`
+in `tools/capture.py`) across up to three attempts. `--root` selects the checkout to write
+into and defaults to the repository root regardless of the working directory. Existing fixtures are not overwritten without
+`--update`; add it only when intentionally replacing a capture:
 
 ```
 python3 tools/capture.py --network public --account G... \
@@ -204,15 +233,17 @@ that the label stays uncovered rather than being manufactured with a capture.
 
 ```
 python3 validate.py                 # corpus against its own sidecars
-python3 -m unittest test_validate    # 95 tests, no network except two loopback checks
-python3 -m unittest discover -s tests -t tests   # 18 cases that run the two roadmap gate scripts
+python3 -m unittest test_validate                  # corpus and capture tests
+python3 -m unittest discover -s tests -t tests     # supporting, documentation and gate tests
 ruff check . && ruff format --check .
 mypy
 python3 scripts/roadmap_progress.py --check ROADMAP.md   # the table is derived, not typed
 ```
 
-`.github/workflows/ci.yml` runs those on Python 3.11 for every pull request and every push
-to `main`; `.github/workflows/roadmap-check.yml` is the roadmap gate. The run that proves
+`.github/workflows/ci.yml` runs those on Python 3.11 and 3.12 for every pull request and
+every push to `main`; `.github/workflows/roadmap-check.yml` is the roadmap gate. The Status
+table above is generated from the same unittest discovery by `scripts/sync_readme.py`; see
+`docs/test-counts.md` for how the count is derived. The run that proves
 they passed on GitHub is recorded with its date in `ROADMAP.md`, not here.
 
 One workflow here reads the chain rather than the tree.
@@ -238,7 +269,11 @@ sidecars and the tooling.
 
 Sibling projects: [Gauge](https://github.com/posture-sec/guage), which reads a real Stellar account
 and evaluates rules against it, and
-[Airlock](https://github.com/posture-sec/airlock), which scans Stellar repositories. Both were the
+[Airlock](https://github.com/posture-sec/airlock), which scans Stellar repositories. Each has a
+guide to pointing its tests at this corpus: [Gauge rule tests](docs/consumers/gauge.md), which
+select a fixture by shape label and keep the expectation in Gauge, and
+[Airlock detector tests](docs/consumers/airlock.md), which pair trigger fixtures with
+`default-plain` as the false-positive baseline. Both were the
 reason this corpus exists, and neither has been pointed at these fixtures yet: that is gate G5, and
 until a consumer names the two or more files it reads in its own test suite the sentence above
 describes intent rather than a run.

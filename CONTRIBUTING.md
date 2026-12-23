@@ -6,10 +6,13 @@ fixture: it cannot produce a false pass. Read `SCHEMA.md` before touching a fixt
 
 ## Status
 
-Nine captures, eight of them mainnet, `validate.py`, `tools/capture.py`, 95 tests of the corpus and its
-capture path, and 18 cases that run the two roadmap gate scripts as subprocesses over a
-temporary repository all exist and pass in a local checkout on Python 3.11.16 and 3.12.3,
-and both suites are green in this repository's own CI on a 3.11 runner. `main` refuses a direct push and both checks are
+The captures, `validate.py`, `tools/capture.py`, and the two unittest suites described in
+[`docs/test-counts.md`](docs/test-counts.md) exist and pass in a local checkout on Python
+3.11.16 and 3.12.3, and both suites are green in this repository's own CI on a 3.11 runner.
+The generated Status table in [`README.md`](README.md#status) records the current test
+count; run `python3 scripts/sync_readme.py` after changing tests rather than editing a
+number by hand. See [`docs/metrics-sync.md`](docs/metrics-sync.md) for the marker contract,
+badge outputs and `--check` troubleshooting. `main` refuses a direct push and both checks are
 required status checks, so a pull request that skips `ROADMAP.md` fails at the gate rather
 than at review. No tag, no release, nothing to install. An OSSF Scorecard run on `main`
 published on 2026-11-03 scores the repository 5.2 overall, with Branch-Protection at 4 rather
@@ -35,6 +38,7 @@ non-zero and says why in one line.
 | A synthetic fixture says so. | `SCHEMA.md` 3: `kind = "synthetic"` may carry none of the five provenance keys and its `scenario` must start with `synthetic:`. `SyntheticFixtures` covers both halves. |
 | Standard library only. | D-02 in `ROADMAP.md`. `validate.py` and `tools/capture.py` import nothing outside it. `requirements-dev.txt` is dev tooling, not a runtime dependency. |
 | Tests do not touch the network. | The only sockets in the suite are two loopback HTTP servers created inside the test process. `FakeHorizon` patches `capture.fetch` and records every URL it is asked for, so each local refusal asserts that the account was never requested. |
+| A gate is handed a path it cannot read. | `scripts/roadmap_progress.py` refuses a directory or a path that does not exist with one line naming the path and exit 2, the convention `validate.py` already uses for a missing corpus. |
 | Never weaken, skip or delete a check to make something pass. | If a test is wrong, fix the test and say why in the pull request. If a check is wrong, the check is the bug and the PR is about the check. |
 
 ## Workflow
@@ -51,7 +55,9 @@ non-zero and says why in one line.
    `README.md` for the gap list and the fixture table, this file for a rule.
 8. Update `ROADMAP.md` in the same pull request: the task box, a changelog row with the UTC
    time from `date -u` at the moment of writing, then `python3 scripts/roadmap_progress.py`,
-   then the `Last updated` line. A task is not done until this file is current.
+   then the `Last updated` line. A task is not done until this file is current. See
+   [`docs/roadmap-progress.md`](docs/roadmap-progress.md) for the parser rules, `--check` exit
+   codes and the expected diff.
 9. One pull request per task, or per one tightly related group.
 
 ## Checks
@@ -64,11 +70,15 @@ ruff check . && ruff format --check .
 mypy
 scripts/check_roadmap_touched.sh origin/main
 python3 scripts/roadmap_progress.py --check ROADMAP.md
+python3 scripts/sync_readme.py --check
 ```
 
 `ruff` and `mypy` are pinned in `requirements-dev.txt`, the file CI installs from, so a local
 run and a hosted run use the same two versions. `mypy` reads its target list from
-`pyproject.toml`; four files are type-checked, including both test suites.
+`pyproject.toml`; four files are type-checked, including both test suites. For each workflow
+step in `.github/workflows/ci.yml` and its local equivalent, see
+[`docs/ci-pipeline.md`](docs/ci-pipeline.md). For what every command in this block checks
+and which CI job enforces it, see [`docs/contributing-checks.md`](docs/contributing-checks.md).
 
 ## When a shape is missing
 
@@ -90,7 +100,7 @@ fixture sidecars; do not edit the list by hand. Close a gap in this order:
 4. Run `python3 scripts/sync_readme.py` to regenerate the README, tick the roadmap task,
    and record the date and evidence in the changelog row.
 
-`--root` selects the checkout to write into and defaults to the current directory. Use
+`--root` selects the checkout to write into and defaults to the repository root regardless of the working directory. Use
 `--update` only when intentionally replacing an existing fixture. A re-capture at a later
 ledger is a new fact about the same account, so the changelog row has to say which ledger it
 replaced:
@@ -110,7 +120,8 @@ and the network, which is the whole difference between a search that ended and a
 Every issue follows PI-1, the organization's issue contract, defined in `posture-sec/.github`'s
 `ISSUE_CONTRACT.md` and prefilled by `.github/ISSUE_TEMPLATE/task.yml`: a marker line naming this
 repository and the roadmap row, then nine numbered sections in the order a person picking the work
-cold needs them. Two of its rules are this repository's rules restated. The row is the source of
+cold needs them. See [`docs/issue-template.md`](docs/issue-template.md) for a section-by-section
+walkthrough and a filled specimen. Two of its rules are this repository's rules restated. The row is the source of
 truth, so a body quotes it and a disagreement gets corrected in `ROADMAP.md` first, in the same pull
 request. And a claim names the run that produced it or says it is local, which is why section 6 of
 every issue here separates `python3 validate.py`, the two test suites and the pinned lint steps,
@@ -130,7 +141,9 @@ the rows behind it, and nobody closes one with a diff. Every issue carries a `ty
 `complexity:` label plus the `area:` it touches, which are `fixtures`, `schema`, `tools` or
 `consumers`, and the tiers are `trivial` (under a couple of hours), `medium` (about half a day) and
 `high` (one day or more). `Stellar Wave` marks the work shaped for someone outside this
-organization; it says something about the shape of the task, not about a reward.
+organization; it says something about the shape of the task, not about a reward. See
+[`docs/labels.md`](docs/labels.md) for every allowed label, the path ownership of each
+`area:` label, the complexity point tiers and the labels that are banned.
 
 Issue #29 is exempt from all of this. Its body is written by
 `posture-sec/stellar-posture-watch`'s renderer against a live read of this repository's own policy

@@ -17,6 +17,7 @@ all (missing directory, unreadable root, unknown key in a manifest).
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import json
 import re
@@ -64,6 +65,12 @@ SHA_SHAPE = re.compile(r"^[0-9a-f]{64}$")
 ROOT_SIDECAR_KEYS = {"url", "captured_at", "sha256"}
 ROOT_SIDECAR_MISSING = "missing; every root document must have a sha256 sidecar"
 ALLOWED_FILES = {"account.json", "fixture.toml"}
+BOM_PROBLEM = (
+    "sidecar starts with a UTF-8 byte order mark (EF BB BF); save it as UTF-8 without a BOM"
+)
+ROOT_BOM_PROBLEM = (
+    "root document starts with a UTF-8 byte order mark (EF BB BF); save it as UTF-8 without a BOM"
+)
 MISSING_ROOT = "missing; every network used must have its root document"
 AUTH_FLAGS = (
     "auth_required",
@@ -76,6 +83,9 @@ AUTH_FLAGS = (
 # RecursionError rather than ValueError on some Pythons. It is still a file that does not
 # parse, and it is reported as one instead of escaping validate() as a traceback.
 TOO_DEEP = "nested too deeply to parse"
+# Marker emitted by --report for a fixture that returned early before shapes_of() could run;
+# parenthesized so it cannot be mistaken for a snake_case shape label or an empty shape set.
+REPORT_UNREADABLE = "(unreadable)"
 STRKEY_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 VERSION_ACCOUNT = 6 << 3
 VERSION_SEED = 18 << 3
@@ -244,6 +254,12 @@ def load_manifest(corpus: Corpus, path: Path, where: str) -> dict | None:
     raw = path.read_bytes()
     if b"\r" in raw:
         corpus.error(where, "sidecar has CRLF line endings")
+    # An editor that saves "UTF-8 with BOM" puts three invisible bytes before the first key.
+    # tomllib then refuses line 1 without saying why, so the BOM is named and refused here,
+    # never stripped: a sidecar is read as the bytes on disk, and those bytes are wrong.
+    if raw.startswith(codecs.BOM_UTF8):
+        corpus.error(where, BOM_PROBLEM)
+        return None
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -283,23 +299,31 @@ def seed_findings(text: str, label: str) -> list[str]:
     different version byte, so a shape match is already a refusal. Decoding it
     adds nothing a reader should trust; the note just says whether the token is
     a fabricated shape or a key that really exists.
+
+    Each finding gives the 1-based line and column of the match and its length, read from
+    the text as it is, with no parse: a malformed file still gets a position. The token
+    itself is never in the message, because a real seed in a report is a leak.
     """
     found = []
-    for token in SEED_SHAPE.findall(text):
+    for match in SEED_SHAPE.finditer(text):
+        token = match.group()
         suffix = " and its checksum verifies" if is_valid_seed(token) else ""
+        line = text.count("\n", 0, match.start()) + 1
+        column = match.start() - (text.rfind("\n", 0, match.start()) + 1) + 1
         found.append(
-            f"{label} contains a seed-shaped string{suffix}; the corpus holds public data only"
+            f"{label} contains a seed-shaped string{suffix} at line {line}, column {column} "
+            f"({len(token)} characters); the corpus holds public data only"
         )
     return found
 
 
-def check_common(corpus: Corpus, where: str, data: dict, raw: bytes) -> None:
+def check_common(corpus: Corpus, where: str, data: dict, raw: bytes, directory_name: str) -> None:
     for finding in seed_findings(raw.decode("utf-8", "replace"), "sidecar"):
         corpus.error(where, finding)
     fixture_id = data.get("id")
     if not isinstance(fixture_id, str) or not ID_SHAPE.match(fixture_id):
         corpus.error(where, f"id {fixture_id!r} is not kebab-case")
-    if fixture_id != Path(where.split(":")[0]).name:
+    if fixture_id != directory_name:
         corpus.error(where, f"id {fixture_id!r} does not match its directory name")
     scenario = data.get("scenario")
     problem = scenario_error(scenario)
@@ -396,21 +420,33 @@ def check_synthetic(corpus: Corpus, where: str, data: dict, account: dict) -> No
 def validate_fixture(corpus: Corpus, directory: Path, seen_ids: dict[str, str]) -> None:
     name = directory.name
     where = f"fixtures/{name}"
-    files = {p.name for p in directory.iterdir() if p.is_file()}
+
+    def report_unreadable() -> None:
+        if corpus.reporting:
+            corpus.report.append(f"{where}: {REPORT_UNREADABLE}")
+
+    entries = list(directory.iterdir())
+    files = {p.name for p in entries if p.is_file()}
     extra = sorted(files - ALLOWED_FILES)
     missing = sorted(ALLOWED_FILES - files)
     if extra:
         corpus.error(where, f"unexpected file(s): {', '.join(extra)}")
+    # A directory is more than a third file. It is only named, never listed: a symlink to a
+    # directory is reported like any other and is not followed.
+    for entry_name in sorted(p.name for p in entries if p.is_dir()):
+        corpus.error(where, f"unexpected directory: {entry_name}")
     if missing:
         corpus.error(where, f"missing file(s): {', '.join(missing)}")
     if missing:
+        report_unreadable()
         return
     body = directory / "account.json"
     manifest_path = directory / "fixture.toml"
     data = load_manifest(corpus, manifest_path, where)
     if data is None:
+        report_unreadable()
         return
-    check_common(corpus, where, data, manifest_path.read_bytes())
+    check_common(corpus, where, data, manifest_path.read_bytes(), name)
     network = data.get("network")
     if isinstance(network, str):
         corpus.networks.add(network)
@@ -425,12 +461,15 @@ def validate_fixture(corpus: Corpus, directory: Path, seen_ids: dict[str, str]) 
         account = json.loads(raw_body)
     except ValueError as exc:
         corpus.error(where, f"account.json is not JSON: {exc}")
+        report_unreadable()
         return
     except RecursionError:
         corpus.error(where, f"account.json is not JSON: {TOO_DEEP}")
+        report_unreadable()
         return
     if not isinstance(account, dict):
         corpus.error(where, "account.json is not an object")
+        report_unreadable()
         return
     fixture_id = str(data.get("id"))
     account_id = str(data.get("account_id") or account.get("account_id") or "")
@@ -500,27 +539,40 @@ def check_root(corpus: Corpus, networks: set[str]) -> None:
     # An unknown network is already a problem on its fixture; there is no
     # passphrase to compare it against, and indexing NETWORKS with it would raise.
     for network in sorted(networks & set(NETWORKS)):
-        path = corpus.root / "corpus" / f"root-{network}.json"
+        where = f"corpus/root-{network}.json"
+        sidecar_where = f"corpus/root-{network}.toml"
+        path = corpus.root / where
         if not path.is_file():
-            corpus.error(f"corpus/root-{network}.json", MISSING_ROOT)
+            corpus.error(where, MISSING_ROOT)
             continue
         raw = path.read_bytes()
-        check_root_provenance(corpus, f"corpus/root-{network}.toml", path.with_suffix(".toml"), raw)
+        check_root_provenance(corpus, sidecar_where, path.with_suffix(".toml"), raw)
+        # The root document gets the fixture files' byte rules, named on its own path.
+        # A BOM is refused by name and not parsed: json.loads would otherwise report the
+        # bytes as not JSON without saying what is wrong with them, as the sidecar path
+        # already avoids.
+        if b"\r" in raw:
+            corpus.error(where, "root document has CRLF line endings")
+        if not raw.endswith(b"\n"):
+            corpus.error(where, "root document does not end with a newline")
+        if raw.startswith(codecs.BOM_UTF8):
+            corpus.error(where, ROOT_BOM_PROBLEM)
+            continue
         try:
             root = json.loads(raw)
         except ValueError as exc:
-            corpus.error(f"corpus/root-{network}.json", f"not JSON: {exc}")
+            corpus.error(where, f"not JSON: {exc}")
             continue
         except RecursionError:
-            corpus.error(f"corpus/root-{network}.json", f"not JSON: {TOO_DEEP}")
+            corpus.error(where, f"not JSON: {TOO_DEEP}")
             continue
         if not isinstance(root, dict):
-            corpus.error(f"corpus/root-{network}.json", "not a JSON object")
+            corpus.error(where, "not a JSON object")
             continue
         _, passphrase = NETWORKS[network]
         if root.get("network_passphrase") != passphrase:
             corpus.error(
-                f"corpus/root-{network}.json",
+                where,
                 f"network_passphrase {root.get('network_passphrase')!r} "
                 f"is not the {network} passphrase",
             )
@@ -532,13 +584,39 @@ def validate(root: Path, report: bool = False) -> tuple[list[str], list[str]]:
         return [f"{fixtures}: no fixtures directory"], []
     corpus = Corpus(root, report)
     seen: dict[str, str] = {}
-    directories = sorted(p for p in fixtures.iterdir() if p.is_dir())
+    # A regular file directly under fixtures/ (an editor backup, a half-moved fixture) is
+    # not a directory, but it is still a stray the schema does not allow, so it is reported
+    # with the same ``unexpected file(s)`` words validate_fixture uses one level down. The
+    # documented index fixtures/README.md is the one file allowed beside the fixture
+    # directories, matching how corpus/ allows its *.md reference notes. A symlink to a
+    # directory is a directory, not a file, and is walked like any other directory; a broken
+    # symlink or a symlink to a file is reported here as a file.
+    directories: list[Path] = []
+    for entry in sorted(fixtures.iterdir(), key=lambda p: p.name):
+        if entry.is_dir():
+            directories.append(entry)
+        elif entry.name == "README.md":
+            continue
+        else:
+            corpus.error("fixtures", f"unexpected file(s): {entry.name}")
     if not directories:
         corpus.error("fixtures", "the corpus is empty")
     for directory in directories:
         validate_fixture(corpus, directory, seen)
     check_root(corpus, corpus.networks)
     return corpus.problems, corpus.report
+
+
+def report_header(root: Path, report: list[str]) -> str:
+    """One header line naming the root, the fixture count and the distinct label count."""
+    labels: set[str] = set()
+    for line in report:
+        _, _, raw_labels = line.partition(": ")
+        if raw_labels:
+            labels.update(label.strip() for label in raw_labels.split(",") if label.strip())
+    fixture_word = "fixture" if len(report) == 1 else "fixtures"
+    label_word = "label" if len(labels) == 1 else "labels"
+    return f"validate: report for {root} ({len(report)} {fixture_word}, {len(labels)} {label_word})"
 
 
 def main(argv: list[str]) -> int:
@@ -551,6 +629,8 @@ def main(argv: list[str]) -> int:
         print(f"validate: no readable corpus at {root}", file=sys.stderr)
         return 2
     problems, report = validate(root, args.report)
+    if args.report:
+        print(report_header(root, report))
     for line in report:
         print(line)
     if problems:
